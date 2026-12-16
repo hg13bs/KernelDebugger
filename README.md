@@ -6,7 +6,7 @@ Finally, a kext that can dump kernel debug messages to a file for later analysis
 
 - An x86_64 (Intel/AMD) based Hackintosh or Mac.
 - OpenCore bootloader (recommended, duh).
-- macOS Monterey or newer (possibly lower too, but untested).
+- macOS Monterey or newer. Older versions need `-krnldbgbeta` or `-lilubetaall` to load and are untested.
 
 ## Building from Source
 
@@ -40,6 +40,7 @@ This kext comes with a number of boot arguments to control its behavior. Add the
 - `-krnldbgskipwait`: Ignores shutdown checks in the log flushing function, allowing it to run even during shutdown.
 - `krnldbgnohotkey`: Disable hotkey support for triggering various diagnotic actions.
 - `-krnldbglogfulldata`: Disable truncation of large OSData blobs in IORegistry logs, showing the full content instead (may cause very large log entries).
+- `-krnldbgpanicreset` (experimental): On panic, re-save the full panic log to NVRAM, echo it to serial, then force a hardware reset instead of the normal restart path (keyboard controller, chipset `0xCF9`, then triple fault). Some hypervisors, such as WHPX, hang instead of resetting.
 
 #### Keyboard hotkeys
 
@@ -49,10 +50,23 @@ This kext comes with a number of boot arguments to control its behavior. Add the
 #### File Logging
 
 - `-krnldbglogdisable`: Disable file logging (ring buffer still captures messages).
+- The log and dump files are created owner-only (`0600`), so read them with `sudo`.
 - `-krnldbglogtmp`: Force log output to `/private/var/tmp/krnl.log`.
 - `-krnldbgloginitfast`: Begin file creation immediately at boot (skip the default 5-second uptime wait).
-- `-krnldbglogopport`: Flush to disk on every log write instead of waiting for the timer (higher I/O, lower latency).
-- `-krnldbglogbig`: Use a large 16 MB ring buffer (same as `krnldbglogbufmb=16`).
+- `-krnldbglogopport`: Flush as soon as `krnldbglogthresh` bytes are buffered instead of waiting for the timer (higher I/O, lower latency). Needs `-krnldbgconsolelog` (or `-krnldbgnomsgbuf`), since it triggers on `console_write` capture.
+- `-krnldbglogbig`: Use a large 64 MB ring buffer (same as `krnldbglogbufmb=64`).
+
+#### Capture Source
+
+Reads the kernel message buffer (what `dmesg` shows), including messages from before the kext loaded. Falls back to `console_write` if unavailable. On panic, unwritten lines are echoed to serial (needs `serial=` boot-arg).
+
+- `-krnldbgnomsgbuf`: Capture `console_write` only.
+- `-krnldbgconsolelog`: Also capture `console_write` (most lines appear twice).
+- `krnldbgmsgint` (`uint32` ms, default: `100`, minimum `10`): Message buffer poll interval.
+- `msgbuf` (bytes, XNU boot-arg): Kernel message buffer size; raise for heavy logging.
+
+> [!NOTE]
+> `msgbuf` value may not apply when DebugEnhancer is loaded
 
 #### Log Path & Destination
 
@@ -67,14 +81,16 @@ This kext comes with a number of boot arguments to control its behavior. Add the
 
 #### Buffer & Flush Tuning
 
-- `krnldbglogbuf` (`uint32` KB, default: `16384`): Ring buffer size in KB (range: 64–256000).
-- `krnldbglogbufmb` (`uint32` MB, default: `16`): Ring buffer size in MB (range: 1–250, overrides `krnldbglogbuf`).
-- `krnldbglogint` (`uint32` ms, default: `1000`): Flush timer interval in milliseconds.
+- `krnldbglogbuf` (`uint32` KB, default: `16384`): Ring buffer size in KB (range: 64–256000, overrides `krnldbglogbufmb` and `-krnldbglogbig`).
+- `krnldbglogbufmb` (`uint32` MB, default: `16`): Ring buffer size in MB (range: 1–250, overrides `-krnldbglogbig`).
+- `krnldbglogint` (`uint32` ms, default: `1000`, minimum `10`): Flush timer interval in milliseconds.
 - `krnldbglogthresh` (`uint32` bytes, default: `8192`): Minimum buffered bytes before a non-forced flush writes to disk.
 
 ## Issues & Limitations
 
-- Not all log sources may be captured, especially early boot messages before the kext initializes and including some user-space logs that don't go through the hooked functions.
+- User-space logs (`os_log` from apps and daemons) go straight to `logd` and are not captured. Only kernel and kext messages are.
+- Direct `/dev/console` writes (libignition, early `launchd` output) never reach the message buffer, so they are only captured with `-krnldbgconsolelog`.
+- Kernel `os_log` messages whose level is filtered out before logging (for example disabled debug-level messages), or that are sent to `OS_LOG_DISABLED`, never reach the message buffer.
 
 - File I/O is performed in a workqueue context, which may be deferred during heavy system load or panic conditions.
 
